@@ -68,41 +68,41 @@ public extension Provider where Self == HTTPProvider {
 
     static func mistral(apiKey: String? = env("MISTRAL_API_KEY")) -> HTTPProvider {
         HTTPProvider(name: "mistral", baseURL: url("https://api.mistral.ai/v1"),
-                     format: .openAIChat(.init(streamUsage: false, reasoningField: nil)), auth: .bearer(apiKey))
+                     format: .openAIChat(.init(streamUsage: false, reasoningField: nil, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     // MARK: Chinese providers (OpenAI-compatible)
 
     static func deepSeek(apiKey: String? = env("DEEPSEEK_API_KEY")) -> HTTPProvider {
         HTTPProvider(name: "deepseek", baseURL: url("https://api.deepseek.com/v1"),
-                     format: .openAIChat(.init(reasoningField: nil, echoReasoning: true)), auth: .bearer(apiKey))
+                     format: .openAIChat(.init(reasoningField: nil, echoReasoning: true, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     /// Moonshot / Kimi. Use `baseURL: "https://api.moonshot.cn/v1"` in mainland China.
     static func moonshot(apiKey: String? = env("MOONSHOT_API_KEY"), baseURL: URL = url("https://api.moonshot.ai/v1")) -> HTTPProvider {
         HTTPProvider(name: "moonshot", baseURL: baseURL,
-                     format: .openAIChat(.init(reasoningField: nil, echoReasoning: true)), auth: .bearer(apiKey))
+                     format: .openAIChat(.init(reasoningField: nil, echoReasoning: true, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     /// Alibaba Qwen (DashScope compatible mode). China region: `https://dashscope.aliyuncs.com/compatible-mode/v1`.
     static func qwen(apiKey: String? = env("DASHSCOPE_API_KEY"),
                      baseURL: URL = url("https://dashscope-intl.aliyuncs.com/compatible-mode/v1")) -> HTTPProvider {
-        HTTPProvider(name: "qwen", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil)), auth: .bearer(apiKey))
+        HTTPProvider(name: "qwen", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     /// Zhipu GLM. International: `https://api.z.ai/api/paas/v4`.
     static func zhipu(apiKey: String? = env("ZHIPU_API_KEY") ?? env("ZAI_API_KEY"),
                       baseURL: URL = url("https://open.bigmodel.cn/api/paas/v4")) -> HTTPProvider {
-        HTTPProvider(name: "zhipu", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil)), auth: .bearer(apiKey))
+        HTTPProvider(name: "zhipu", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     static func miniMax(apiKey: String? = env("MINIMAX_API_KEY"), baseURL: URL = url("https://api.minimax.io/v1")) -> HTTPProvider {
-        HTTPProvider(name: "minimax", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil)), auth: .bearer(apiKey))
+        HTTPProvider(name: "minimax", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil, imageDetail: false)), auth: .bearer(apiKey))
     }
 
     // MARK: Local
 
     static func ollama(baseURL: URL = url("http://localhost:11434/v1")) -> HTTPProvider {
-        HTTPProvider(name: "ollama", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil)))
+        HTTPProvider(name: "ollama", baseURL: baseURL, format: .openAIChat(.init(reasoningField: nil, imageDetail: false)))
     }
 }

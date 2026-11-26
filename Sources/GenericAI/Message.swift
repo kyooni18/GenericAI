@@ -14,11 +14,19 @@ public struct Media: Sendable, Hashable {
     public var source: Source
     public var mimeType: String
     public var filename: String?
+    /// Image fidelity for this image (overrides `ChatRequest.imageDetail`).
+    public var detail: ImageDetail?
 
-    public init(_ source: Source, mimeType: String, filename: String? = nil) {
+    public init(_ source: Source, mimeType: String, filename: String? = nil, detail: ImageDetail? = nil) {
         self.source = source
         self.mimeType = mimeType
         self.filename = filename
+        self.detail = detail
+    }
+
+    /// Copy with a different fidelity: `Media.png(data).detail(.low)`.
+    public func detail(_ detail: ImageDetail?) -> Media {
+        var m = self; m.detail = detail; return m
     }
 
     public static func png(_ data: Data) -> Media { Media(.data(data), mimeType: "image/png") }

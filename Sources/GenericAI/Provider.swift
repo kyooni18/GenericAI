@@ -6,6 +6,10 @@ import FoundationNetworking
 /// Anything that can answer a `ChatRequest`. Implement this to plug in your own backend.
 public protocol Provider: Sendable {
     func stream(_ request: ChatRequest) -> AsyncThrowingStream<StreamEvent, Error>
+    /// Lists models with their capabilities (context, reasoning levels, vision).
+    func models() async throws -> [ModelInfo]
+    /// Counts prompt tokens for a request (exact where the API offers it).
+    func countTokens(_ request: ChatRequest) async throws -> TokenCount
 }
 
 public extension Provider {
@@ -102,6 +106,7 @@ public struct HTTPProvider: Provider {
     /// The exact URLRequest that would be sent (useful for debugging).
     public func urlRequest(for request: ChatRequest) async throws -> URLRequest {
         let wire = format.wire
+        let request = request.preparingImages(nativeDetail: wire.nativeImageDetail)
         var json = try wire.body(request)
         json.deepMerge(body)
         json.deepMerge(request.extra)
@@ -122,6 +127,7 @@ public struct HTTPProvider: Provider {
         let req = try await urlRequest(for: request)
         var parser = format.wire.makeParser()
         var builder = ResponseBuilder()
+        builder.reasoningEffort = request.reasoning
 
         var attempt = 0
         let bytes: URLSession.AsyncBytes
@@ -192,9 +198,16 @@ public struct HTTPProvider: Provider {
 
 protocol WireFormat: Sendable {
     var headers: [String: String] { get }
+    /// API has its own image-fidelity control (else images are downscaled client-side).
+    var nativeImageDetail: Bool { get }
     func url(base: URL, model: String) -> URL
     func body(_ request: ChatRequest) throws -> [String: JSON]
     func makeParser() -> any StreamParser
+    func modelsURL(base: URL) -> URL
+    func parseModels(_ json: JSON) -> ([ModelInfo], URLQueryItem?)
+    func countTokensURL(base: URL, model: String) -> URL?
+    func countTokensBody(_ body: [String: JSON], model: String) -> [String: JSON]
+    func parseTokenCount(_ json: JSON) -> Int?
 }
 
 protocol StreamParser {

@@ -8,8 +8,12 @@ public struct ResponsesOptions: Sendable, Hashable {
     /// Ask for reasoning summaries (`reasoning.summary = "auto"`).
     public var reasoningSummary: Bool
     public var path: String
+    /// Codex CLI version reported to the ChatGPT models endpoint.
+    public var codexClientVersion: String
 
-    public init(stateless: Bool = true, codex: Bool = false, reasoningSummary: Bool = true, path: String = "responses") {
+    public init(stateless: Bool = true, codex: Bool = false, reasoningSummary: Bool = true, path: String = "responses",
+                codexClientVersion: String = "0.167.1") {
+        self.codexClientVersion = codexClientVersion
         self.stateless = stateless
         self.codex = codex
         self.reasoningSummary = reasoningSummary
@@ -21,6 +25,7 @@ struct ResponsesFormat: WireFormat {
     static let id = "openai-responses"
     var options: ResponsesOptions
     var headers: [String: String] { [:] }
+    var nativeImageDetail: Bool { true }
 
     func url(base: URL, model: String) -> URL { base.appendingPathComponent(options.path) }
 
@@ -70,7 +75,7 @@ struct ResponsesFormat: WireFormat {
                     switch p {
                     case .text(let t): content.append(["type": "input_text", "text": .string(t)])
                     case .media(let md) where md.isImage:
-                        content.append(["type": "input_image", "image_url": .string(md.urlString)])
+                        content.append(image(md))
                     case .media(let md):
                         content.append(["type": "input_file", "filename": .string(md.filename ?? "file"),
                                         "file_data": .string(md.urlString)])
@@ -117,10 +122,16 @@ struct ResponsesFormat: WireFormat {
         return .array(r.content.compactMap { p -> JSON? in
             switch p {
             case .text(let t): ["type": "input_text", "text": .string(t)]
-            case .media(let m) where m.isImage: ["type": "input_image", "image_url": .string(m.urlString)]
+            case .media(let m) where m.isImage: image(m)
             default: nil
             }
         })
+    }
+
+    private func image(_ m: Media) -> JSON {
+        var o: [String: JSON] = ["type": "input_image", "image_url": .string(m.urlString)]
+        if let d = m.detail { o["detail"] = .string(d.openAIValue) }
+        return .object(o)
     }
 
     func makeParser() -> any StreamParser { Parser() }
@@ -154,6 +165,7 @@ struct ResponsesFormat: WireFormat {
                 let r = j["response"] ?? [:]
                 b.id = r["id"]?.string
                 b.model = r["model"]?.string
+                if let e = r["reasoning"]?["effort"]?.string { b.reasoningEffort = ReasoningEffort(e) }
                 if let u = r["usage"], !u.isNull {
                     b.usage = Usage(inputTokens: u["input_tokens"]?.int ?? 0, outputTokens: u["output_tokens"]?.int ?? 0,
                                     cachedInputTokens: u["input_tokens_details"]?["cached_tokens"]?.int ?? 0,

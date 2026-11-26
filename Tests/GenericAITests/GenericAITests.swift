@@ -1,5 +1,8 @@
 import Foundation
 import Testing
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 @testable import GenericAI
 
 // MARK: - Mock HTTP
@@ -30,12 +33,32 @@ func mockSession() -> URLSession {
     return URLSession(configuration: c)
 }
 
+func provider(_ format: APIFormat) -> HTTPProvider {
+    HTTPProvider(name: "test", baseURL: URL(string: "https://example.test/v1")!, format: format,
+                 auth: .bearer("k"), session: mockSession())
+}
+
 func run(_ format: APIFormat, sse: String, messages: [Message] = ["hi"]) async throws -> ChatResponse {
     MockProtocol.body = sse
-    let p = HTTPProvider(name: "test", baseURL: URL(string: "https://example.test/v1")!, format: format,
-                         auth: .bearer("k"), session: mockSession())
     let tool = Tool("get_weather", "Weather", parameters: .object(["city": .string("City")])) { _ in "sunny" }
-    return try await p.complete(ChatRequest(model: "m", messages: messages, tools: [tool]))
+    return try await provider(format).complete(ChatRequest(model: "m", messages: messages, tools: [tool]))
+}
+
+func body(_ format: APIFormat, _ request: ChatRequest) async throws -> JSON {
+    let req = try await provider(format).urlRequest(for: request)
+    return try JSONDecoder().decode(JSON.self, from: req.httpBody!)
+}
+
+func makePNG(width: Int, height: Int) -> Data {
+    let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let out = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+    CGImageDestinationFinalize(dest)
+    return out as Data
 }
 
 // MARK: - Tests (serialized: shared mock state)
@@ -108,7 +131,7 @@ func run(_ format: APIFormat, sse: String, messages: [Message] = ["hi"]) async t
     @Test func anthropicStream() async throws {
         let sse = """
         event: message_start
-        data: {"type":"message_start","message":{"id":"m1","model":"claude","usage":{"input_tokens":7,"output_tokens":1}}}
+        data: {"type":"message_start","message":{"id":"m1","model":"claude","usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"output_tokens":1}}}
 
         event: content_block_start
         data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
@@ -143,6 +166,8 @@ func run(_ format: APIFormat, sse: String, messages: [Message] = ["hi"]) async t
         #expect(r.message.reasoning.first?.signature == "SIG")
         #expect(r.toolCalls.first?.arguments["city"]?.string == "Rome")
         #expect(r.finishReason == .toolCalls)
+        #expect(r.usage.inputTokens == 100 && r.usage.cachedInputTokens == 80 && r.usage.cacheWriteTokens == 10)
+        #expect(r.usage.cacheHitRate == 0.8 && r.usage.uncachedInputTokens == 10)
 
         // Round trip: thinking kept, tool result goes in a user message.
         _ = try await run(.anthropic(), sse: sse,
@@ -183,5 +208,61 @@ func run(_ format: APIFormat, sse: String, messages: [Message] = ["hi"]) async t
         #expect(msg.role == .tool)
         #expect(msg.toolResults[0].text == "5")
         #expect(msg.toolResults[1].isError)
+    }
+
+    @Test func reasoningAndImageDetailMapping() async throws {
+        let img = Media.url(URL(string: "https://x.test/a.png")!).detail(.low)
+        var r = ChatRequest(model: "m", messages: [Message("see", img)], reasoning: .ultra)
+
+        let anthropic = try await body(.anthropic(), r)
+        #expect(anthropic["output_config"]?["effort"]?.string == "max")
+        #expect(anthropic["thinking"]?["type"]?.string == "adaptive")
+
+        let responses = try await body(.openAIResponses(), r)
+        #expect(responses["reasoning"]?["effort"]?.string == "ultra")
+        #expect(responses["input"]?[0]?["content"]?[1]?["detail"]?.string == "low")
+
+        let gemini = try await body(.gemini, r)
+        #expect(gemini["generationConfig"]?["mediaResolution"]?.string == "MEDIA_RESOLUTION_LOW")
+        #expect(gemini["generationConfig"]?["thinkingConfig"]?["thinkingLevel"]?.string == "high")
+
+        r.reasoning = ReasoningEffort.none
+        let off = try await body(.anthropic(), r)
+        #expect(off["thinking"] == nil && off["output_config"]?["effort"]?.string == "low")
+
+        #expect(ReasoningEffort.xhigh.clamped(to: [.low, .medium, .high]) == .high)
+        #expect(ReasoningEffort.minimal.clamped(to: [.low, .high]) == .low)
+    }
+
+    @Test func imagesDownscaleWhenAPIHasNoDetailControl() async throws {
+        let big = Media.png(makePNG(width: 2000, height: 1000))
+        #expect(big.pixelSize?.width == 2000)
+        let req = ChatRequest(model: "m", messages: [Message("see", big)], imageDetail: .low)
+
+        // Anthropic has no detail knob → resized to 512 on the long edge.
+        let a = try await body(.anthropic(), req)
+        let b64 = a["messages"]?[0]?["content"]?[1]?["source"]?["data"]?.string ?? ""
+        #expect(Media.png(Data(base64Encoded: b64)!).pixelSize?.width == 512)
+
+        // OpenAI keeps the original pixels and sends detail instead.
+        let o = try await body(.openAIChat(), req)
+        let url = o["messages"]?[0]?["content"]?[1]?["image_url"]
+        #expect(url?["detail"]?.string == "low")
+        #expect((url?["url"]?.string?.count ?? 0) > b64.count)
+
+        // Explicit cap applies everywhere.
+        let capped = Media.png(makePNG(width: 3000, height: 3000)).resized(maxDimension: 1000)
+        #expect(capped.pixelSize?.width == 1000)
+    }
+
+    @Test func codexModelCatalog() async throws {
+        MockProtocol.body = """
+        {"models":[{"slug":"gpt-x","display_name":"GPT-X","default_reasoning_level":"medium",
+          "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"ultra"}]}]}
+        """
+        let models = try await provider(.openAIResponses(.init(codex: true))).models()
+        #expect(models.first?.id == "gpt-x")
+        #expect(models.first?.reasoningEfforts == [.low, .medium, .ultra])
+        #expect(models.first?.defaultReasoningEffort == .medium)
     }
 }

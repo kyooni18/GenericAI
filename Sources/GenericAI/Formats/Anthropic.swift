@@ -21,6 +21,7 @@ struct AnthropicFormat: WireFormat {
     static let id = "anthropic"
     var options: AnthropicOptions
     var headers: [String: String] { ["anthropic-version": options.version] }
+    var nativeImageDetail: Bool { false }
 
     func url(base: URL, model: String) -> URL { base.appendingPathComponent("messages") }
 
@@ -35,10 +36,19 @@ struct AnthropicFormat: WireFormat {
         b["messages"] = .array(messages(Array(r.messages.dropFirst(leading.count))))
         if options.autoCache { b["cache_control"] = ["type": "ephemeral"] }
         if let t = r.temperature { b["temperature"] = .number(t) }
-        if let e = r.reasoning {
-            b["thinking"] = options.showThinking ? ["type": "adaptive", "display": "summarized"] : ["type": "adaptive"]
-            let effort = e == .minimal ? "low" : e.rawValue
-            b["output_config"] = ["effort": .string(effort)]
+        if let budget = r.reasoningBudget {
+            // Legacy budget-based thinking (e.g. Haiku 4.5 and older models).
+            b["thinking"] = ["type": "enabled", "budget_tokens": .number(Double(budget))]
+        } else if let e = r.reasoning {
+            if e != .none {
+                b["thinking"] = options.showThinking ? ["type": "adaptive", "display": "summarized"] : ["type": "adaptive"]
+            }
+            let effort: ReasoningEffort = switch e {
+            case .none, .minimal: .low
+            case .ultra: .max
+            default: e
+            }
+            b["output_config"] = ["effort": .string(effort.rawValue)]
         }
         if !r.tools.isEmpty {
             b["tools"] = .array(r.tools.map { t in
@@ -202,6 +212,7 @@ struct AnthropicFormat: WireFormat {
                 let cacheWrite = u["cache_creation_input_tokens"]?.int ?? 0
                 b.usage.inputTokens = i + cacheRead + cacheWrite
                 b.usage.cachedInputTokens = cacheRead
+                b.usage.cacheWriteTokens = cacheWrite
             }
             if let o = u["output_tokens"]?.int { b.usage.outputTokens = o }
         }

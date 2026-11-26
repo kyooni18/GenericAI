@@ -12,10 +12,13 @@ public struct ChatCompletionsOptions: Sendable, Hashable {
     public var echoReasoning: Bool
     /// Path appended to the base URL.
     public var path: String
+    /// Send `image_url.detail` (OpenAI-style). When false, images are downscaled client-side instead.
+    public var imageDetail: Bool
 
     public init(maxTokensField: String = "max_tokens", streamUsage: Bool = true,
                 reasoningField: String? = "reasoning_effort", echoReasoning: Bool = false,
-                path: String = "chat/completions") {
+                path: String = "chat/completions", imageDetail: Bool = true) {
+        self.imageDetail = imageDetail
         self.maxTokensField = maxTokensField
         self.streamUsage = streamUsage
         self.reasoningField = reasoningField
@@ -28,6 +31,7 @@ struct ChatCompletionsFormat: WireFormat {
     static let id = "openai-chat"
     var options: ChatCompletionsOptions
     var headers: [String: String] { [:] }
+    var nativeImageDetail: Bool { options.imageDetail }
 
     func url(base: URL, model: String) -> URL { base.appendingPathComponent(options.path) }
 
@@ -36,8 +40,15 @@ struct ChatCompletionsFormat: WireFormat {
         if options.streamUsage { b["stream_options"] = ["include_usage": true] }
         if let m = r.maxTokens { b[options.maxTokensField] = .number(Double(m)) }
         if let t = r.temperature { b["temperature"] = .number(t) }
-        if let e = r.reasoning, let f = options.reasoningField {
-            b[f] = f == "reasoning" ? ["effort": .string(e.rawValue)] : .string(e.rawValue)
+        if let f = options.reasoningField {
+            if f == "reasoning" {
+                var o: [String: JSON] = [:]
+                if let e = r.reasoning { o["effort"] = .string(e.rawValue) }
+                if let n = r.reasoningBudget { o["max_tokens"] = .number(Double(n)) }
+                if !o.isEmpty { b["reasoning"] = .object(o) }
+            } else if let e = r.reasoning {
+                b[f] = .string(e.rawValue)
+            }
         }
         if !r.tools.isEmpty {
             b["tools"] = .array(r.tools.map { t in
@@ -104,7 +115,10 @@ struct ChatCompletionsFormat: WireFormat {
         return .array(usable.compactMap { p -> JSON? in
             switch p {
             case .text(let t): return ["type": "text", "text": .string(t)]
-            case .media(let m) where m.isImage: return ["type": "image_url", "image_url": ["url": .string(m.urlString)]]
+            case .media(let m) where m.isImage:
+                var img: [String: JSON] = ["url": .string(m.urlString)]
+                if options.imageDetail, let d = m.detail { img["detail"] = .string(d.openAIValue) }
+                return ["type": "image_url", "image_url": .object(img)]
             case .media(let m):
                 return ["type": "file", "file": ["filename": .string(m.filename ?? "file"), "file_data": .string(m.urlString)]]
             default: return nil
@@ -130,6 +144,7 @@ struct ChatCompletionsFormat: WireFormat {
                                 outputTokens: u["completion_tokens"]?.int ?? 0,
                                 cachedInputTokens: u["prompt_tokens_details"]?["cached_tokens"]?.int
                                     ?? u["prompt_cache_hit_tokens"]?.int ?? 0,
+                                cacheWriteTokens: u["prompt_tokens_details"]?["cache_write_tokens"]?.int ?? 0,
                                 reasoningTokens: u["completion_tokens_details"]?["reasoning_tokens"]?.int ?? 0)
             }
             guard let choice = j["choices"]?[0] else { return }

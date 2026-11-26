@@ -3,6 +3,7 @@ import Foundation
 struct GeminiFormat: WireFormat {
     static let id = "gemini"
     var headers: [String: String] { [:] }
+    var nativeImageDetail: Bool { true }
 
     func url(base: URL, model: String) -> URL {
         let path = model.hasPrefix("models/") || model.hasPrefix("tunedModels/") ? model : "models/\(model)"
@@ -17,9 +18,16 @@ struct GeminiFormat: WireFormat {
         var gen: [String: JSON] = [:]
         if let m = r.maxTokens { gen["maxOutputTokens"] = .number(Double(m)) }
         if let t = r.temperature { gen["temperature"] = .number(t) }
-        if let e = r.reasoning {
-            let level = switch e { case .minimal: "minimal"; case .low: "low"; case .medium: "medium"; default: "high" }
-            gen["thinkingConfig"] = ["thinkingLevel": .string(level), "includeThoughts": true]
+        if let budget = r.reasoningBudget {
+            gen["thinkingConfig"] = ["thinkingBudget": .number(Double(budget)), "includeThoughts": .bool(budget != 0)]
+        } else if let e = r.reasoning {
+            let level = switch e { case .none, .minimal: "minimal"; case .low: "low"; case .medium: "medium"; default: "high" }
+            gen["thinkingConfig"] = ["thinkingLevel": .string(level), "includeThoughts": .bool(e != .none)]
+        }
+        // Gemini's resolution knob is per request: use the highest detail asked for.
+        let details = r.messages.flatMap(\.media).compactMap(\.detail).filter { $0 != .auto }
+        if let top = details.max(by: { $0.order < $1.order }) {
+            gen["mediaResolution"] = .string("MEDIA_RESOLUTION_\(top.rawValue.uppercased())")
         }
         if !gen.isEmpty { b["generationConfig"] = .object(gen) }
         if !r.tools.isEmpty {
