@@ -123,6 +123,36 @@ public struct HTTPProvider: Provider {
         return req
     }
 
+    /// Sends a request and returns its status with the body as lines. On Darwin the body streams;
+    /// elsewhere `URLSession.bytes(for:)` is unavailable, so the body is buffered and replayed as lines.
+    private func openStream(_ req: URLRequest) async throws -> (status: Int, lines: AsyncThrowingStream<String, Error>) {
+        #if canImport(Darwin)
+        let (bytes, response) = try await session.bytes(for: req)
+        let lines = AsyncThrowingStream<String, Error> { continuation in
+            let pump = Task {
+                do {
+                    for try await line in bytes.lines { continuation.yield(line) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in pump.cancel() }
+        }
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, lines)
+        #else
+        let (data, response) = try await session.data(for: req)
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = AsyncThrowingStream<String, Error> { continuation in
+            for line in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+                continuation.yield(String(line))
+            }
+            continuation.finish()
+        }
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, lines)
+        #endif
+    }
+
     private func run(_ request: ChatRequest, emit: (StreamEvent) -> Void) async throws {
         let req = try await urlRequest(for: request)
         var parser = format.wire.makeParser()
@@ -130,13 +160,12 @@ public struct HTTPProvider: Provider {
         builder.reasoningEffort = request.reasoning
 
         var attempt = 0
-        let bytes: URLSession.AsyncBytes
+        let lines: AsyncThrowingStream<String, Error>
         while true {
-            let (b, response) = try await session.bytes(for: req)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if (200..<300).contains(status) { bytes = b; break }
+            let (status, stream) = try await openStream(req)
+            if (200..<300).contains(status) { lines = stream; break }
             var body = ""
-            for try await line in b.lines { body += line + "\n"; if body.count > 20_000 { break } }
+            for try await line in stream { body += line + "\n"; if body.count > 20_000 { break } }
             let retryable = status == 429 || status >= 500
             if retryable, attempt < maxRetries {
                 attempt += 1
@@ -158,7 +187,7 @@ public struct HTTPProvider: Provider {
 
         // Note: AsyncLineSequence skips empty lines, so we dispatch whenever a new
         // `event:` starts or a `data:` line follows a complete JSON payload.
-        for try await rawLine in bytes.lines {
+        for try await rawLine in lines {
             try Task.checkCancellation()
             let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
             if line.isEmpty { try dispatch(); continue }
@@ -179,6 +208,8 @@ public struct HTTPProvider: Provider {
                 break
             }
         }
+        // A cancelled AsyncThrowingStream ends quietly; surface the cancellation instead of finishing.
+        try Task.checkCancellation()
         try dispatch()
         try parser.finish(&builder, emit: emit)
         emit(.done(builder.build()))

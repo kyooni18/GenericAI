@@ -101,6 +101,31 @@ protocol MCPTransport: Sendable {
 }
 
 #if os(macOS) || os(Linux)
+#if !canImport(Darwin)
+/// Splits streamed bytes into newline-terminated lines (used where `FileHandle.bytes` is unavailable).
+private final class LineBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func append(_ chunk: Data) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        data.append(chunk)
+        var lines: [String] = []
+        while let newline = data.firstIndex(of: 0x0A) {
+            lines.append(String(decoding: data[data.startIndex..<newline], as: UTF8.self))
+            data.removeSubrange(data.startIndex...newline)
+        }
+        return lines
+    }
+
+    func flush() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        defer { data = Data() }
+        return data.isEmpty ? nil : String(decoding: data, as: UTF8.self)
+    }
+}
+#endif
+
 final class StdioTransport: MCPTransport, @unchecked Sendable {
     private let process = Process()
     private let stdin = Pipe()
@@ -120,14 +145,39 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
         let handle = stdout.fileHandleForReading
         reader = Task.detached { [weak self] in
             do {
-                for try await line in handle.bytes.lines {
-                    guard let msg = JSON(parsing: line), let id = msg["id"]?.int, msg["method"] == nil else { continue }
-                    self?.resolve(id, .success(msg))
-                }
+                #if canImport(Darwin)
+                for try await line in handle.bytes.lines { self?.dispatch(line) }
+                #else
+                for try await line in StdioTransport.lines(of: handle) { self?.dispatch(line) }
+                #endif
             } catch {}
             self?.failAll()
         }
     }
+
+    private func dispatch(_ line: String) {
+        guard let msg = JSON(parsing: line), let id = msg["id"]?.int, msg["method"] == nil else { return }
+        resolve(id, .success(msg))
+    }
+
+    #if !canImport(Darwin)
+    private static func lines(of handle: FileHandle) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let buffer = LineBuffer()
+            handle.readabilityHandler = { h in
+                let chunk = h.availableData
+                if chunk.isEmpty {
+                    h.readabilityHandler = nil
+                    if let rest = buffer.flush() { continuation.yield(rest) }
+                    continuation.finish()
+                    return
+                }
+                for line in buffer.append(chunk) { continuation.yield(line) }
+            }
+            continuation.onTermination = { _ in handle.readabilityHandler = nil }
+        }
+    }
+    #endif
 
     private func resolve(_ id: Int, _ result: Result<JSON, Error>) {
         lock.lock(); let c = pending.removeValue(forKey: id); lock.unlock()
