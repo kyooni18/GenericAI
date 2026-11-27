@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
+#if canImport(ImageIO)
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+#endif
 @testable import GenericAI
 
 // MARK: - Mock HTTP
@@ -14,11 +19,13 @@ final class MockProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        if let stream = request.httpBodyStream {
-            stream.open(); var d = Data(); var buf = [UInt8](repeating: 0, count: 4096)
+        // URLSession hands the body over as httpBody on some platforms and as a stream on others.
+        var d = request.httpBody ?? Data()
+        if d.isEmpty, let stream = request.httpBodyStream {
+            stream.open(); var buf = [UInt8](repeating: 0, count: 4096)
             while stream.hasBytesAvailable { let n = stream.read(&buf, maxLength: 4096); if n <= 0 { break }; d.append(buf, count: n) }
-            Self.lastRequestBody = try? JSONDecoder().decode(JSON.self, from: d)
         }
+        if !d.isEmpty { Self.lastRequestBody = try? JSONDecoder().decode(JSON.self, from: d) }
         let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
         client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.body.utf8))
@@ -49,6 +56,7 @@ func body(_ format: APIFormat, _ request: ChatRequest) async throws -> JSON {
     return try JSONDecoder().decode(JSON.self, from: req.httpBody!)
 }
 
+#if canImport(ImageIO)
 func makePNG(width: Int, height: Int) -> Data {
     let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -60,6 +68,7 @@ func makePNG(width: Int, height: Int) -> Data {
     CGImageDestinationFinalize(dest)
     return out as Data
 }
+#endif
 
 // MARK: - Tests (serialized: shared mock state)
 
@@ -234,6 +243,7 @@ func makePNG(width: Int, height: Int) -> Data {
         #expect(ReasoningEffort.minimal.clamped(to: [.low, .high]) == .low)
     }
 
+    #if canImport(ImageIO)
     @Test func imagesDownscaleWhenAPIHasNoDetailControl() async throws {
         let big = Media.png(makePNG(width: 2000, height: 1000))
         #expect(big.pixelSize?.width == 2000)
@@ -254,6 +264,7 @@ func makePNG(width: Int, height: Int) -> Data {
         let capped = Media.png(makePNG(width: 3000, height: 3000)).resized(maxDimension: 1000)
         #expect(capped.pixelSize?.width == 1000)
     }
+    #endif
 
     @Test func codexModelCatalog() async throws {
         MockProtocol.body = """
