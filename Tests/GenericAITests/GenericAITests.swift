@@ -189,6 +189,23 @@ func makePNG(width: Int, height: Int) -> Data {
         #expect(msgs[2]["content"]?[0]?["type"]?.string == "tool_result")
     }
 
+    @Test func anthropicReplaysThinkingOnlyForCurrentToolChain() async throws {
+        let call = ToolCall(id: "c", name: "f", arguments: [:])
+        let history: [Message] = [
+            "first",
+            Message(.assistant, parts: [.reasoning(Reasoning("t", signature: "OLD", format: "anthropic")), .text("done")]),
+            "second",
+            Message(.assistant, parts: [.reasoning(Reasoning("t", signature: "NEW", format: "anthropic")), .toolCall(call)]),
+            .tool(ToolResult(call: call, "ok")),
+        ]
+        let b = try await body(.anthropic(), ChatRequest(model: "m", messages: history))
+        let msgs = b["messages"]?.array ?? []
+        // A finished turn's thinking is dropped so its signature cannot go stale; the current chain keeps it.
+        #expect(msgs[1]["content"]?.array?.map { $0["type"]?.string } == ["text"])
+        #expect(msgs[3]["content"]?[0]?["type"]?.string == "thinking")
+        #expect(msgs[3]["content"]?[0]?["signature"]?.string == "NEW")
+    }
+
     @Test func geminiStream() async throws {
         let sse = """
         data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Sure"}]}}]}

@@ -67,14 +67,19 @@ struct AnthropicFormat: WireFormat {
     }
 
     func messages(_ msgs: [Message]) -> [JSON] {
+        // A thinking signature is bound to the exact prefix it was produced under. Replaying a finished turn's
+        // thinking after its history has changed (compaction, edits, resumed sessions) is rejected with HTTP 400.
+        // Only the current tool-use chain, the assistant output after the latest user message, must keep its
+        // thinking, so earlier turns are sent without it.
+        let chainStart = msgs.lastIndex { $0.role == .user } ?? -1
         var out: [(role: String, content: [JSON])] = []
-        for m in msgs {
+        for (i, m) in msgs.enumerated() {
             let role: String = switch m.role {
             case .assistant: "assistant"
             case .system: "system"
             case .user, .tool: "user"
             }
-            let blocks = m.parts.compactMap { block($0, role: m.role) }
+            let blocks = m.parts.compactMap { block($0, role: m.role, replayThinking: i > chainStart) }
             guard !blocks.isEmpty else { continue }
             if role == "system" {
                 out.append((role, [["type": "text", "text": .string(m.text)]]))
@@ -94,7 +99,7 @@ struct AnthropicFormat: WireFormat {
         }
     }
 
-    private func block(_ p: Part, role: Role) -> JSON? {
+    private func block(_ p: Part, role: Role, replayThinking: Bool) -> JSON? {
         switch p {
         case .text(let t):
             return t.isEmpty ? nil : ["type": "text", "text": .string(t)]
@@ -105,11 +110,11 @@ struct AnthropicFormat: WireFormat {
             return ["type": "tool_use", "id": .string(c.id), "name": .string(c.name), "input": input]
         case .toolResult(let r):
             var o: [String: JSON] = ["type": "tool_result", "tool_use_id": .string(r.callID),
-                                     "content": .array(r.content.compactMap { block($0, role: .user) })]
+                                     "content": .array(r.content.compactMap { block($0, role: .user, replayThinking: false) })]
             if r.isError { o["is_error"] = true }
             return .object(o)
         case .reasoning(let r):
-            guard role == .assistant, r.format == Self.id, let sig = r.signature else { return nil }
+            guard replayThinking, role == .assistant, r.format == Self.id, let sig = r.signature else { return nil }
             if r.id == "redacted" { return ["type": "redacted_thinking", "data": .string(sig)] }
             return ["type": "thinking", "thinking": .string(r.text), "signature": .string(sig)]
         }
