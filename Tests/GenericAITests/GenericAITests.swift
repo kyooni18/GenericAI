@@ -243,6 +243,7 @@ func makePNG(width: Int, height: Int) -> Data {
         let anthropic = try await body(.anthropic(), r)
         #expect(anthropic["output_config"]?["effort"]?.string == "max")
         #expect(anthropic["thinking"]?["type"]?.string == "adaptive")
+        #expect(anthropic["thinking"]?["block_binding"]?["prefix_mismatch_behavior"]?.string == "drop_block")
 
         let responses = try await body(.openAIResponses(), r)
         #expect(responses["reasoning"]?["effort"]?.string == "ultra")

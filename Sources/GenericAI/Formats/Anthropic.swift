@@ -19,8 +19,10 @@ public struct AnthropicOptions: Sendable, Hashable {
 
 struct AnthropicFormat: WireFormat {
     static let id = "anthropic"
+    /// Enables `thinking.block_binding`, which lets the API drop thinking blocks whose prefix changed.
+    static let bindingBeta = "thinking-binding-controls-2026-08-01"
     var options: AnthropicOptions
-    var headers: [String: String] { ["anthropic-version": options.version] }
+    var headers: [String: String] { ["anthropic-version": options.version, "anthropic-beta": Self.bindingBeta] }
     var nativeImageDetail: Bool { false }
 
     func url(base: URL, model: String) -> URL { base.appendingPathComponent("messages") }
@@ -41,7 +43,12 @@ struct AnthropicFormat: WireFormat {
             b["thinking"] = ["type": "enabled", "budget_tokens": .number(Double(budget))]
         } else if let e = r.reasoning {
             if e != .none {
-                b["thinking"] = options.showThinking ? ["type": "adaptive", "display": "summarized"] : ["type": "adaptive"]
+                // Compaction and other history rewrites change the prefix that thinking signatures are bound to. Such
+                // blocks are dropped instead of failing the request with HTTP 400.
+                let binding: JSON = ["prefix_mismatch_behavior": "drop_block"]
+                b["thinking"] = options.showThinking
+                    ? ["type": "adaptive", "display": "summarized", "block_binding": binding]
+                    : ["type": "adaptive", "block_binding": binding]
             }
             let effort: ReasoningEffort = switch e {
             case .none, .minimal: .low
