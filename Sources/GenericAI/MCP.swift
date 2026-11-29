@@ -101,8 +101,7 @@ protocol MCPTransport: Sendable {
 }
 
 #if os(macOS) || os(Linux)
-#if !canImport(Darwin)
-/// Splits streamed bytes into newline-terminated lines (used where `FileHandle.bytes` is unavailable).
+/// Splits streamed bytes into newline-terminated lines.
 private final class LineBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
@@ -124,7 +123,6 @@ private final class LineBuffer: @unchecked Sendable {
         return data.isEmpty ? nil : String(decoding: data, as: UTF8.self)
     }
 }
-#endif
 
 final class StdioTransport: MCPTransport, @unchecked Sendable {
     private let process = Process()
@@ -145,11 +143,9 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
         let handle = stdout.fileHandleForReading
         reader = Task.detached { [weak self] in
             do {
-                #if canImport(Darwin)
-                for try await line in handle.bytes.lines { self?.dispatch(line) }
-                #else
+                // Not `FileHandle.bytes`: its readers share one serial queue with blocking reads, so one quiet server
+                // would stall every other `bytes` reader in the process.
                 for try await line in StdioTransport.lines(of: handle) { self?.dispatch(line) }
-                #endif
             } catch {}
             self?.failAll()
         }
@@ -160,8 +156,7 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
         resolve(id, .success(msg))
     }
 
-    #if !canImport(Darwin)
-    private static func lines(of handle: FileHandle) -> AsyncThrowingStream<String, Error> {
+    static func lines(of handle: FileHandle) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let buffer = LineBuffer()
             handle.readabilityHandler = { h in
@@ -177,7 +172,6 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
             continuation.onTermination = { _ in handle.readabilityHandler = nil }
         }
     }
-    #endif
 
     private func resolve(_ id: Int, _ result: Result<JSON, Error>) {
         lock.lock(); let c = pending.removeValue(forKey: id); lock.unlock()
