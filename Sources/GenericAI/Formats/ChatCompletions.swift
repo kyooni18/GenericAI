@@ -149,11 +149,13 @@ struct ChatCompletionsFormat: WireFormat {
             }
             guard let choice = j["choices"]?[0] else { return }
             let delta = choice["delta"] ?? choice["message"] ?? [:]
-            if let r = delta["reasoning_content"]?.string ?? delta["reasoning"]?.string, !r.isEmpty {
-                b.reasoning(r, format: ChatCompletionsFormat.id)
-                emit(.reasoning(r))
+            let reasoning = Self.flatText(delta["reasoning_content"]) + Self.flatText(delta["reasoning"])
+            if !reasoning.isEmpty {
+                b.reasoning(reasoning, format: ChatCompletionsFormat.id)
+                emit(.reasoning(reasoning))
             }
-            if let t = delta["content"]?.string, !t.isEmpty {
+            let t = Self.flatText(delta["content"])
+            if !t.isEmpty {
                 b.text(t)
                 emit(.text(t))
             }
@@ -175,6 +177,18 @@ struct ChatCompletionsFormat: WireFormat {
                 default: .other(reason)
                 }
             }
+        }
+
+        /// Text from a chat `content`/`reasoning` value. Most providers send a plain string, but some (and the
+        /// non-stream `message` shape) send an array of content parts `[{"type":"text","text":"…"}]`; reading only
+        /// `.string` there dropped the whole reply, surfacing as an empty turn. Strings and string parts are joined.
+        static func flatText(_ j: JSON?) -> String {
+            guard let j else { return "" }
+            if let s = j.string { return s }
+            if let arr = j.array {
+                return arr.compactMap { $0["text"]?.string ?? $0.string }.joined()
+            }
+            return ""
         }
 
         mutating func finish(_ b: inout ResponseBuilder, emit: (StreamEvent) -> Void) throws { flush(&b, emit: emit) }

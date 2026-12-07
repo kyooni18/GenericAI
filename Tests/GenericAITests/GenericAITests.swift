@@ -109,6 +109,23 @@ func makePNG(width: Int, height: Int) -> Data {
         #expect(r.usage.totalTokens == 15)
     }
 
+    @Test func chatCompletionsArrayContent() async throws {
+        // Some providers return `content` as an array of content parts rather than a plain string.
+        // Reading only `.string` dropped the whole reply and surfaced as an empty turn.
+        let sse = """
+        data: {"id":"x","choices":[{"index":0,"message":{"reasoning":[{"type":"text","text":"mull"}],"content":[{"type":"text","text":"Hel"},{"type":"text","text":"lo"}]},"finish_reason":"stop"}]}
+
+        data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}
+
+        data: [DONE]
+
+        """
+        let r = try await run(.openAIChat(), sse: sse)
+        #expect(r.text == "Hello")
+        #expect(r.reasoningText == "mull")
+        #expect(r.finishReason == .stop)
+    }
+
     @Test func responsesStream() async throws {
         let sse = """
         event: response.output_text.delta
